@@ -55,12 +55,17 @@ def scan_github_repository(request: RepositoryRequest):
         from app.ingestion.file_loader import scan_repository
         from app.rag.chunker import create_code_chunks
         from app.rag.vector_store import store_code_chunks
+        from app.rag.repo_map import build_repository_map, save_repository_map
 
         repo_path = clone_github_repo(request.github_url)
         files = scan_repository(repo_path)
         chunks = create_code_chunks(files)
         repo_id = request.github_url
         store_code_chunks(chunks, repo_id=repo_id)
+
+        # Generate and persist the repository map for this repository
+        repo_map = build_repository_map(files, repo_id=repo_id)
+        save_repository_map(repo_map, repo_id=repo_id)
 
         return {
             "message": "Repository scanned and indexed successfully",

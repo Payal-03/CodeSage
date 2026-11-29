@@ -6,10 +6,14 @@ without external LLM calls or cloud dependencies.
 """
 
 import ast
+import hashlib
+import json
 import os
 import re
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, Optional, Union
+
+REPO_MAPS_DIR = Path("repo_maps")
 
 try:
     from app.rag.chunker import is_test_file
@@ -512,8 +516,124 @@ def generate_compact_file_map_text(repo_map: dict, max_tokens: int = 250) -> str
 
     return "\n".join(lines)
 
-    omitted_count = total_files - included_files_count
-    if omitted_count > 0:
-        lines.append(f"  ... [{omitted_count} file(s) omitted due to token budget]")
 
-    return "\n".join(lines)
+# =====================================================================
+# Milestone 4.2B: Repository Map Storage and Persistence
+# =====================================================================
+
+
+def get_repo_identifier(repo_id: Optional[str] = None) -> str:
+    """
+    Derives a stable, sanitized, collision-resistant identifier for a repository.
+    Reuses the canonical naming algorithm from vector_store to ensure 1:1 identity alignment.
+    """
+    if not repo_id or not str(repo_id).strip():
+        return "codesage_default"
+
+    clean = str(repo_id).strip().rstrip("/\\")
+    if clean.endswith(".git"):
+        clean = clean[:-4]
+
+    parts = re.split(r"[/\\:]+", clean)
+    if len(parts) >= 2:
+        slug = f"{parts[-2]}_{parts[-1]}"
+    elif parts:
+        slug = parts[-1]
+    else:
+        slug = "repo"
+
+    sanitized = re.sub(r"[^a-zA-Z0-9_-]", "_", slug).strip("_")
+    if not sanitized:
+        sanitized = "repo"
+
+    short_hash = hashlib.sha256(clean.encode("utf-8")).hexdigest()[:8]
+    base = f"cs_{sanitized}"[:45].rstrip("_")
+    identifier = f"{base}_{short_hash}"
+
+    identifier = re.sub(r"^[^a-zA-Z0-9]+", "c", identifier)
+    identifier = re.sub(r"[^a-zA-Z0-9]+$", "0", identifier)
+
+    return identifier
+
+
+def get_repo_map_path(
+    repo_id: Optional[str] = None,
+    storage_dir: Optional[Union[str, Path]] = None
+) -> Path:
+    """
+    Returns the repository-specific file path for storing a repository map JSON sidecar.
+    """
+    base_dir = Path(storage_dir) if storage_dir else REPO_MAPS_DIR
+    ident = get_repo_identifier(repo_id)
+    return base_dir / f"{ident}.json"
+
+
+def save_repository_map(
+    repo_map: dict,
+    repo_id: Optional[str] = None,
+    storage_dir: Optional[Union[str, Path]] = None
+) -> Path:
+    """
+    Atomically persists a repository map dictionary as a JSON sidecar file.
+    Creates parent directories if they do not exist.
+    """
+    if not isinstance(repo_map, dict):
+        raise ValueError("repo_map must be a dictionary")
+
+    effective_repo_id = repo_id if repo_id is not None else repo_map.get("repo_id")
+    target_path = get_repo_map_path(effective_repo_id, storage_dir=storage_dir)
+
+    target_path.parent.mkdir(parents=True, exist_ok=True)
+
+    # Atomic write via temporary file
+    temp_path = target_path.with_suffix(".tmp")
+    with open(temp_path, "w", encoding="utf-8") as f:
+        json.dump(repo_map, f, indent=2, ensure_ascii=False)
+
+    temp_path.replace(target_path)
+    return target_path
+
+
+def load_repository_map(
+    repo_id: Optional[str] = None,
+    storage_dir: Optional[Union[str, Path]] = None
+) -> Optional[dict]:
+    """
+    Loads and parses a persisted repository map for a given repository.
+    Returns None gracefully if the map does not exist or if the file is invalid/corrupted.
+    """
+    target_path = get_repo_map_path(repo_id, storage_dir=storage_dir)
+
+    if not target_path.exists() or not target_path.is_file():
+        return None
+
+    try:
+        with open(target_path, "r", encoding="utf-8") as f:
+            content = f.read().strip()
+            if not content:
+                return None
+            data = json.loads(content)
+            if not isinstance(data, dict):
+                return None
+            return data
+    except Exception:
+        # Gracefully handle corrupted, truncated, or invalid JSON
+        return None
+
+
+def delete_repository_map(
+    repo_id: Optional[str] = None,
+    storage_dir: Optional[Union[str, Path]] = None
+) -> bool:
+    """
+    Deletes the repository map file for a given repository.
+    Returns True if a file was deleted, False if no file existed.
+    """
+    target_path = get_repo_map_path(repo_id, storage_dir=storage_dir)
+    if target_path.exists() and target_path.is_file():
+        try:
+            target_path.unlink()
+            return True
+        except OSError:
+            return False
+    return False
