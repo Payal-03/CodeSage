@@ -3,16 +3,35 @@ from pathlib import Path
 
 def is_test_file(file_path: str) -> bool:
     """Identifies test files by path and naming convention."""
-    p = Path(file_path)
+    p = Path(str(file_path).replace("\\", "/"))
     name = p.name.lower()
     parts = [part.lower() for part in p.parts]
-    return (
-        name.startswith("test_")
-        or name.endswith("_test.py")
-        or "tests" in parts
-        or "test" in parts
-        or name in ("test_parser.py", "test_chunker.py")
+
+    # Directories explicitly designated for tests
+    if any(part in ("tests", "test", "__tests__") for part in parts):
+        return True
+
+    # Standalone test files
+    if name in ("test_parser.py", "test_chunker.py"):
+        return True
+
+    # Exclude production utility files that start with test_ but are not test suites
+    if name in ("test_runner.py", "test_utils.py"):
+        return False
+
+    # Standard Python test file naming
+    if name.startswith("test_") or name.endswith("_test.py"):
+        return True
+
+    # Frontend test file conventions
+    frontend_test_suffixes = (
+        ".test.js", ".test.jsx", ".test.ts", ".test.tsx",
+        ".spec.js", ".spec.jsx", ".spec.ts", ".spec.tsx"
     )
+    if any(name.endswith(suffix) for suffix in frontend_test_suffixes):
+        return True
+
+    return False
 
 
 def create_code_chunks(files: list[dict], max_fallback_lines: int = 60) -> list[dict]:

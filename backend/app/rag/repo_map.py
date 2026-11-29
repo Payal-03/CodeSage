@@ -1,0 +1,519 @@
+"""
+Repository file map and module summary builder.
+
+Generates a deterministic, rule-based repository structure map and concise module summaries
+without external LLM calls or cloud dependencies.
+"""
+
+import ast
+import os
+import re
+from pathlib import Path
+from typing import Any, Optional
+
+try:
+    from app.rag.chunker import is_test_file
+except ImportError:
+    def is_test_file(file_path: str) -> bool:
+        p = Path(str(file_path).replace("\\", "/"))
+        name = p.name.lower()
+        parts = [part.lower() for part in p.parts]
+
+        if any(part in ("tests", "test", "__tests__") for part in parts):
+            return True
+
+        if name in ("test_parser.py", "test_chunker.py"):
+            return True
+
+        if name in ("test_runner.py", "test_utils.py"):
+            return False
+
+        if name.startswith("test_") or name.endswith("_test.py"):
+            return True
+
+        frontend_test_suffixes = (
+            ".test.js", ".test.jsx", ".test.ts", ".test.tsx",
+            ".spec.js", ".spec.jsx", ".spec.ts", ".spec.tsx"
+        )
+        if any(name.endswith(suffix) for suffix in frontend_test_suffixes):
+            return True
+
+        return False
+
+
+def _is_boilerplate_docstring_line(line: str) -> bool:
+    """
+    Checks whether a docstring line contains boilerplate rather than content description.
+    Detects copyright notices, license terms, author metadata, dates, and placeholders.
+    """
+    l = line.lower().strip()
+    if not l:
+        return True
+
+    # Copyright notices
+    if (l.startswith("copyright") or "©" in l or "(c)" in l or 
+        "all rights reserved" in l):
+        return True
+
+    # License notices
+    if (l.startswith("license") or l.startswith("licensed under") or 
+        "spdx-license-identifier" in l or "mit license" in l or 
+        "apache license" in l or "gnu general public license" in l or
+        "bsd license" in l):
+        return True
+
+    # Author names and contributor metadata
+    if (l.startswith("author") or l.startswith("@author") or 
+        l.startswith("created by") or l.startswith("written by") or 
+        l.startswith("maintainer") or l.startswith("contributor")):
+        return True
+
+    # Date-only and timestamps
+    if (l.startswith("date:") or l.startswith("created:") or 
+        l.startswith("created on") or l.startswith("last modified") or
+        re.match(r'^(date|created|updated)?\s*[:=-]?\s*\d{4}[-/.]\d{1,2}[-/.]\d{1,2}', l)):
+        return True
+
+    # Meaningless placeholders / TODOs
+    if l.startswith("todo") or l in ("module", "docstring", "module docstring", "python module", "untitled"):
+        return True
+
+    return False
+
+
+def extract_module_docstring(content: str) -> Optional[str]:
+    """
+    Extracts the first meaningful line of a Python module docstring if present.
+    Ignores boilerplate lines (copyright, authors, dates, license).
+    Returns None if no descriptive docstring line exists, allowing symbol/framework fallback.
+    """
+    if not content or not content.strip():
+        return None
+
+    raw_doc = None
+    try:
+        parsed = ast.parse(content)
+        raw_doc = ast.get_docstring(parsed)
+    except Exception:
+        # Regex fallback if ast.parse fails
+        match = re.match(r'^\s*(?:"""|\'\'\')(.*?)(?:"""|\'\'\')', content, re.DOTALL)
+        if match:
+            raw_doc = match.group(1).strip()
+
+    if not raw_doc or not raw_doc.strip():
+        return None
+
+    # Inspect lines in docstring and skip boilerplate
+    for line in raw_doc.strip().splitlines():
+        clean_line = line.strip().strip("\"' \t")
+        if not clean_line:
+            continue
+        if _is_boilerplate_docstring_line(clean_line):
+            continue
+        if len(clean_line) > 120:
+            clean_line = clean_line[:117].rstrip() + "..."
+        return clean_line
+
+    return None
+
+
+def extract_primary_symbols(symbols: list[dict]) -> list[str]:
+    """
+    Extracts high-level class, function, and method names from parsed AST symbols,
+    filtering out variable assignments and import statements.
+    """
+    if not symbols:
+        return []
+
+    primary = []
+    for s in symbols:
+        if not isinstance(s, dict):
+            continue
+        stype = s.get("type", "")
+        name = s.get("name", "")
+        if name and stype in ("class", "function", "async_function", "method"):
+            if name not in primary:
+                primary.append(name)
+    return primary
+
+
+def _match_framework_patterns(content: str, file_name: str, ext: str) -> Optional[str]:
+    """
+    Detects framework or technology patterns grounded strictly in scanned source content.
+    Returns None if no supported pattern is found.
+    """
+    if not content or not content.strip():
+        return None
+
+    # Skip non-code files (like text, markdown, or config files) from code framework matching
+    if ext in (".txt", ".md", ".json", ".yaml", ".yml", ".toml", ".csv", ".tsv") and file_name != "dockerfile":
+        return None
+
+    # Streamlit
+    if ("streamlit" in content or "st." in content) and ext in (".py", ""):
+        if any(term in content for term in ("st.set_page_config", "st.title", "st.sidebar", "st.chat_message", "st.button")):
+            return "Streamlit interactive web application"
+        if "import streamlit" in content or "from streamlit" in content:
+            return "Streamlit web application interface"
+
+    # FastAPI / API routes
+    if ("from fastapi" in content or "import fastapi" in content or "APIRouter" in content or "FastAPI(" in content):
+        if any(endpoint in content for endpoint in ("@app.get", "@app.post", "@router.get", "@router.post", "@app.put", "@app.delete")):
+            return "FastAPI application with REST API endpoints"
+        if "FastAPI(" in content:
+            return "FastAPI application initialization"
+        return "FastAPI routing module"
+
+    # Flask
+    if ("from flask" in content or "import flask" in content) and "Flask(" in content:
+        return "Flask web application"
+
+    # Unit / Integration test frameworks
+    if ("unittest.TestCase" in content or "import pytest" in content or "def test_" in content) and (ext == ".py" or "test" in file_name):
+        return "Unit and integration test cases"
+
+    # Pydantic data validation
+    if "BaseModel" in content and ("from pydantic" in content or "import pydantic" in content):
+        return "Pydantic data models and validation schemas"
+
+    # ChromaDB / Vector store
+    if "chromadb" in content and ("import " in content or "Client" in content):
+        return "ChromaDB vector database integration"
+
+    # Tree-sitter AST syntax parsing
+    if ("tree_sitter" in content or "tree-sitter" in content) and ("parser" in content.lower() or "import" in content):
+        return "Tree-sitter AST syntax parsing utilities"
+
+    # BM25 Search
+    if ("rank_bm25" in content or "BM25Okapi" in content) and ("import" in content or "BM25" in content):
+        return "BM25 text ranking and search index"
+
+    # Ollama / LLM client
+    if ("ollama" in content or "OLLAMA_URL" in content) and ("import" in content or "http" in content or "request" in content):
+        return "Ollama LLM client integration"
+
+    # Dockerfile patterns
+    if file_name == "dockerfile" or ("FROM " in content and ("WORKDIR " in content or "RUN " in content)):
+        return "Docker container build specification"
+
+    return None
+
+
+def _get_filename_summary(file_name: str, ext: str) -> Optional[str]:
+    """
+    Provides a deterministic summary based on well-known file names and file extensions.
+    """
+    fn_lower = file_name.lower()
+    exact_names = {
+        "readme.md": "Project documentation and overview",
+        "readme.txt": "Project documentation and overview",
+        "readme": "Project documentation and overview",
+        "requirements.txt": "Python package dependencies",
+        "requirements-dev.txt": "Python development dependencies",
+        "setup.py": "Python package build and distribution configuration",
+        "setup.cfg": "Python package configuration",
+        "pyproject.toml": "Python project configuration and build dependencies",
+        "package.json": "Node.js package dependencies and scripts",
+        ".gitignore": "Git version control ignore rules",
+        "dockerfile": "Docker container build specification",
+        "docker-compose.yml": "Docker Compose multi-service definition",
+        "docker-compose.yaml": "Docker Compose multi-service definition",
+        "license": "Project license agreement",
+        "license.txt": "Project license agreement",
+        "license.md": "Project license agreement",
+        ".env.example": "Environment variables template",
+    }
+    if fn_lower in exact_names:
+        return exact_names[fn_lower]
+
+    ext_map = {
+        ".py": "Python source file",
+        ".js": "JavaScript source file",
+        ".ts": "TypeScript source file",
+        ".jsx": "React JSX component",
+        ".tsx": "React TSX component",
+        ".json": "JSON configuration or data file",
+        ".yaml": "YAML configuration file",
+        ".yml": "YAML configuration file",
+        ".toml": "TOML configuration file",
+        ".md": "Markdown documentation file",
+        ".txt": "Text document",
+        ".html": "HTML document template",
+        ".css": "CSS stylesheet",
+        ".sh": "Shell automation script",
+        ".sql": "SQL database script",
+        ".java": "Java source file",
+        ".c": "C source file",
+        ".cpp": "C++ source file",
+        ".h": "C/C++ header file",
+        ".cs": "C# source file",
+        ".go": "Go source file",
+        ".rs": "Rust source file"
+    }
+    return ext_map.get(ext)
+
+
+def generate_file_summary(file_info: dict) -> str:
+    """
+    Generates a concise, deterministic summary for a scanned file.
+
+    Follows a strict 4-tier precedence:
+    1. Python module docstring, if present.
+    2. Actual extracted symbols and their names.
+    3. Framework or technology patterns found in file content.
+    4. File extension and filename-based fallback.
+    """
+    if not isinstance(file_info, dict):
+        return "Unknown file"
+
+    content = file_info.get("content", "") or ""
+    symbols = file_info.get("symbols", []) or []
+    path = file_info.get("file_path", "") or ""
+    p = Path(path) if path else None
+    ext = (file_info.get("extension") or (p.suffix if p else "")).lower()
+    file_name = p.name.lower() if p else ""
+
+    if not content.strip():
+        fn_fallback = _get_filename_summary(file_name, ext)
+        if fn_fallback:
+            return f"Empty {fn_fallback.lower()}"
+        return "Empty file"
+
+    # Tier 1: Python module docstring if present
+    if ext == ".py" or (not ext and "def " in content):
+        docstring = extract_module_docstring(content)
+        if docstring:
+            return docstring
+
+    # Tier 2: Extracted primary symbols and their names
+    primary_syms = extract_primary_symbols(symbols)
+    if primary_syms:
+        classes = [s["name"] for s in symbols if isinstance(s, dict) and s.get("type") == "class"]
+        funcs = [s["name"] for s in symbols if isinstance(s, dict) and s.get("type") in ("function", "async_function")]
+
+        if classes and funcs:
+            cls_repr = ", ".join(classes[:2]) + ("..." if len(classes) > 2 else "")
+            fn_repr = ", ".join(funcs[:2]) + ("..." if len(funcs) > 2 else "")
+            return f"Defines class {cls_repr} and function(s) {fn_repr}"
+        elif classes:
+            cls_repr = ", ".join(classes[:3]) + ("..." if len(classes) > 3 else "")
+            return f"Defines class(es) {cls_repr}"
+        elif funcs:
+            fn_repr = ", ".join(funcs[:4]) + ("..." if len(funcs) > 4 else "")
+            return f"Defines function(s) {fn_repr}"
+        else:
+            sym_repr = ", ".join(primary_syms[:4]) + ("..." if len(primary_syms) > 4 else "")
+            return f"Defines {sym_repr}"
+
+    # Tier 3: Framework or technology patterns found in file content
+    pattern_summary = _match_framework_patterns(content, file_name, ext)
+    if pattern_summary:
+        return pattern_summary
+
+    # Tier 4: File extension and filename-based fallback
+    fallback = _get_filename_summary(file_name, ext)
+    if fallback:
+        return fallback
+
+    if ext:
+        return f"{ext.lstrip('.').upper()} source file"
+    return "Source file"
+
+
+def build_repository_map(files: list[dict], repo_id: Optional[str] = None) -> dict:
+    """
+    Constructs a complete structured repository map grouping arbitrary repositories
+    into root components, logical modules, and file summaries.
+
+    Returns:
+        dict: {
+            "repo_id": Optional[str],
+            "total_files": int,
+            "root_components": list[str],
+            "modules": dict[str, list[dict]],
+            "files": list[dict]
+        }
+    """
+    if not files:
+        return {
+            "repo_id": repo_id,
+            "total_files": 0,
+            "root_components": [],
+            "modules": {},
+            "files": []
+        }
+
+    processed_files = []
+    modules: dict[str, list[dict]] = {}
+    root_components_set = set()
+    seen_paths = set()
+
+    for file_info in files:
+        if not isinstance(file_info, dict):
+            continue
+
+        raw_path = file_info.get("file_path") or ""
+        # Normalize Windows backslashes and relative path separators
+        norm_path = Path(str(raw_path).replace("\\", "/")).as_posix()
+
+        # Deduplication Rule: First occurrence wins.
+        # The first entry for any given normalized relative path is preserved, and any
+        # subsequent duplicate occurrences are safely discarded to ensure idempotence
+        # and prevent duplicate file entries from inflating total_files.
+        if norm_path in seen_paths:
+            continue
+        seen_paths.add(norm_path)
+
+        p = Path(norm_path)
+        ext = (file_info.get("extension") or p.suffix).lower()
+        content = file_info.get("content", "") or ""
+        symbols = file_info.get("symbols", []) or []
+
+        is_test = is_test_file(norm_path)
+        primary_syms = extract_primary_symbols(symbols)
+        summary = generate_file_summary(file_info)
+
+        # Directory / module grouping
+        parent = p.parent.as_posix()
+        module_path = "." if parent in ("", ".") else parent
+
+        # Root component
+        parts = p.parts
+        if len(parts) > 1:
+            root_comp = parts[0]
+        else:
+            root_comp = "."
+        root_components_set.add(root_comp)
+
+        file_entry = {
+            "file_path": norm_path,
+            "is_test": is_test,
+            "extension": ext,
+            "summary": summary,
+            "primary_symbols": primary_syms
+        }
+
+        processed_files.append(file_entry)
+
+        if module_path not in modules:
+            modules[module_path] = []
+        modules[module_path].append(file_entry)
+
+    sorted_root_components = sorted(list(root_components_set))
+    sorted_modules = {k: modules[k] for k in sorted(modules.keys())}
+
+    return {
+        "repo_id": repo_id,
+        "total_files": len(processed_files),
+        "root_components": sorted_root_components,
+        "modules": sorted_modules,
+        "files": processed_files
+    }
+
+
+def generate_compact_file_map_text(repo_map: dict, max_tokens: int = 250) -> str:
+    """
+    Generates a compact, readable architectural outline of modules and files.
+    Prioritizes production files and key entry points over test files.
+    Respects max_tokens and clearly indicates omitted files.
+
+    Note on Token Estimation:
+        Token counts are an empirical approximation (~1.33 tokens per word,
+        or ~0.75 words per token), not exact model tokenization.
+        For very small budgets (< 20 tokens) where a useful structural hierarchy
+        cannot fit, a minimal truncation indicator is returned directly.
+    """
+    if not repo_map or not repo_map.get("files"):
+        return "Repository is empty or contains no scanned files."
+
+    all_files = repo_map.get("files", [])
+    total_files = len(all_files)
+    modules = repo_map.get("modules", {})
+    if not modules:
+        return "Repository contains no modules."
+
+    # Minimum token threshold needed to render at least one module header and file
+    MIN_OUTLINE_BUDGET = 20
+    if max_tokens < MIN_OUTLINE_BUDGET:
+        return f"... [{total_files} file(s) omitted due to token budget]"
+
+    ENTRY_POINTS = {"main.py", "app.py", "streamlit_app.py", "index.py", "server.py", "manage.py", "cli.py"}
+
+    # Sort modules: production modules first, test modules last
+    def module_sort_key(mod_name: str) -> tuple[int, str]:
+        is_test_mod = "test" in mod_name.lower()
+        return (1 if is_test_mod else 0, mod_name)
+
+    sorted_mod_names = sorted(modules.keys(), key=module_sort_key)
+
+    lines = ["Repository Structure:"]
+    current_word_count = len(lines[0].split())
+
+    # Token-to-word budget approximation: 1 token ≈ 0.75 words (or ~1.33 tokens per word)
+    max_words = int(max_tokens / 1.33)
+    target_words = max(0, max_words - 8)
+
+    included_files_count = 0
+    budget_exhausted = False
+
+    for mod_name in sorted_mod_names:
+        mod_files = modules[mod_name]
+
+        # Sort files within module: production entry points first, production files, test files last
+        def file_sort_key(f: dict) -> tuple[int, int, str]:
+            fname = Path(f.get("file_path", "")).name.lower()
+            is_test = 1 if f.get("is_test", False) else 0
+            is_entry = 0 if fname in ENTRY_POINTS else 1
+            return (is_test, is_entry, fname)
+
+        sorted_files = sorted(mod_files, key=file_sort_key)
+
+        mod_header = f"{mod_name}/" if mod_name != "." else "root/"
+        header_words = len(mod_header.split()) + 1
+
+        header_added = False
+
+        for f in sorted_files:
+            file_name = Path(f.get("file_path", "")).name
+            summary = f.get("summary", "")
+            if len(summary) > 60:
+                summary = summary[:57].rstrip() + "..."
+
+            syms = f.get("primary_symbols", [])
+            sym_text = f" ({', '.join(syms[:2])})" if syms and len(syms) <= 2 else ""
+
+            file_line = f"    ├── {file_name}: {summary}{sym_text}"
+            line_words = len(file_line.split())
+            needed_words = (header_words if not header_added else 0) + line_words
+
+            if current_word_count + needed_words > target_words:
+                budget_exhausted = True
+                break
+
+            if not header_added:
+                lines.append(f"  {mod_header}")
+                current_word_count += header_words
+                header_added = True
+
+            lines.append(file_line)
+            current_word_count += line_words
+            included_files_count += 1
+
+        if budget_exhausted:
+            break
+
+    # If the budget was too tight to include even one file
+    if included_files_count == 0:
+        return f"... [{total_files} file(s) omitted due to token budget]"
+
+    omitted_count = total_files - included_files_count
+    if omitted_count > 0:
+        lines.append(f"  ... [{omitted_count} file(s) omitted due to token budget]")
+
+    return "\n".join(lines)
+
+    omitted_count = total_files - included_files_count
+    if omitted_count > 0:
+        lines.append(f"  ... [{omitted_count} file(s) omitted due to token budget]")
+
+    return "\n".join(lines)
