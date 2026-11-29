@@ -1,10 +1,41 @@
-from typing import Optional
+from pathlib import Path
+from typing import Optional, Union
 from app.rag.vector_store import search_hybrid
 from app.llm import ask_llm
 
 
-def generate_qa_prompt(context: str, question: str) -> str:
-    """Constructs a strict grounding prompt for CodeSage."""
+def generate_qa_prompt(context: str, question: str, repo_map_text: Optional[str] = None) -> str:
+    """
+    Constructs a strict grounding prompt for CodeSage.
+    When repo_map_text is provided (for architectural queries), includes high-level
+    structural context while ensuring retrieved code snippets remain the primary truth.
+    """
+    if repo_map_text and repo_map_text.strip():
+        return f"""You are CodeSage, an expert AI codebase intelligence and debugging assistant.
+
+Answer the user's question using the provided CODE CONTEXT and REPOSITORY STRUCTURE OVERVIEW below.
+
+STRICT INSTRUCTIONS:
+1. Ground technical claims and implementation details in the RETRIEVED CODE CONTEXT snippets. Retrieved code snippets serve as the primary source of truth.
+2. Use the REPOSITORY STRUCTURE OVERVIEW to understand high-level architectural component organization, file locations, and cross-module interactions.
+3. Mention exact file names and line numbers when referencing functions, classes, or variables.
+4. If the provided context does not contain sufficient information to answer the question accurately, explicitly state:
+   "The available codebase context does not contain enough information to answer this question."
+5. DO NOT hallucinate or fabricate file names, functions, classes, or code that is not supported by the context.
+6. Provide clear, concise, and structured explanations suitable for technical architecture walkthroughs.
+
+REPOSITORY STRUCTURE OVERVIEW:
+{repo_map_text.strip()}
+
+RETRIEVED CODE CONTEXT:
+{context}
+
+USER QUESTION:
+{question}
+
+ANSWER:
+"""
+
     return f"""You are CodeSage, an expert AI codebase intelligence and debugging assistant.
 
 Answer the user's question using ONLY the provided CODE CONTEXT below.
@@ -27,11 +58,17 @@ ANSWER:
 """
 
 
-def answer_codebase_question(question: str, repo_id: Optional[str] = None, return_sources: bool = False):
+def answer_codebase_question(
+    question: str,
+    repo_id: Optional[str] = None,
+    return_sources: bool = False,
+    storage_dir: Optional[Union[str, Path]] = None
+):
     """
     Retrieves relevant code chunks using Hybrid Search (Vector + BM25 via RRF),
     builds grounded context, and answers the question with LLM.
     Uses intent-aware context sizing (5 chunks for single-symbol, 7 for architectural).
+    For architectural queries, also loads and injects the compact repository map overview.
     """
     from app.rag.intent import classify_query_intent, ARCHITECTURAL
     detected_intent = classify_query_intent(question)
@@ -80,7 +117,19 @@ def answer_codebase_question(question: str, repo_id: Optional[str] = None, retur
         })
 
     context = "\n".join(context_parts)
-    prompt = generate_qa_prompt(context, question)
+
+    # For architectural queries, load the saved repository map for structural context
+    repo_map_text = None
+    if detected_intent == ARCHITECTURAL and repo_id and str(repo_id).strip():
+        try:
+            from app.rag.repo_map import load_repository_map, generate_compact_file_map_text
+            saved_map = load_repository_map(repo_id=repo_id, storage_dir=storage_dir)
+            if saved_map:
+                repo_map_text = generate_compact_file_map_text(saved_map, max_tokens=250)
+        except Exception:
+            repo_map_text = None
+
+    prompt = generate_qa_prompt(context, question, repo_map_text=repo_map_text)
 
     try:
         answer = ask_llm(prompt)
