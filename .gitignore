@@ -12,6 +12,7 @@ venv/
 
 # AI / Database storage
 chroma_db/
+repo_maps/
 *.db
 models/
 

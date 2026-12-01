@@ -290,7 +290,7 @@ def _extract_scope_bindings(body_node, code: str) -> Dict[str, Set[str]]:
 def extract_structured_imports(code: str, file_path: str = "") -> List[Dict[str, Any]]:
     """
     Extract structured imports from Python code using Tree-sitter.
-    
+
     Handles:
     - Normal imports: `import os, sys as s`
     - From imports: `from math import sqrt, sin as s_sin`
@@ -448,7 +448,7 @@ def _format_callee_name(func_node, code: str) -> str:
 def extract_calls(code: str, file_path: str = "") -> List[Dict[str, Any]]:
     """
     Extract all call expressions from Python code using Tree-sitter.
-    
+
     Tracks:
     - Enclosing caller scope:
       - Module-level calls (caller=None, scope='<module>')
