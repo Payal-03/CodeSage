@@ -308,12 +308,48 @@ def extract_structured_imports(code: str, file_path: str = "") -> List[Dict[str,
         return []
 
     imports = []
+    scope_stack: List[Dict[str, str]] = []
+
+    def get_current_scope() -> tuple[str, str]:
+        if not scope_stack:
+            return "<module>", "module"
+        parts = [f["name"] for f in scope_stack]
+        return ".".join(parts), scope_stack[-1]["type"]
+
+    def make_import_record(
+        import_type: str,
+        module: str,
+        name: str,
+        alias: Optional[str],
+        level: int,
+        is_wildcard: bool,
+        start_line: int,
+        end_line: int,
+        raw_text: str,
+        scope_name: str,
+        scope_type: str,
+    ) -> Dict[str, Any]:
+        return {
+            "import_type": import_type,
+            "module": module,
+            "name": name,
+            "alias": alias,
+            "level": level,
+            "is_wildcard": is_wildcard,
+            "start_line": start_line,
+            "end_line": end_line,
+            "raw_statement": raw_text,
+            "file_path": file_path,
+            "scope": scope_name,
+            "scope_type": scope_type,
+        }
 
     def process_import_node(node):
         node_type = node.type
         start_line = node.start_point[0] + 1
         end_line = node.end_point[0] + 1
         raw_text = _get_node_text(node, code).strip()
+        scope_name, scope_type = get_current_scope()
 
         # 1. Normal import statement: import a, b as c
         if node_type == "import_statement":
@@ -321,36 +357,19 @@ def extract_structured_imports(code: str, file_path: str = "") -> List[Dict[str,
             for name_node in name_nodes:
                 if name_node.type == "dotted_name":
                     mod_name = _get_node_text(name_node, code)
-                    imports.append({
-                        "import_type": "standard",
-                        "module": mod_name,
-                        "name": mod_name,
-                        "alias": None,
-                        "level": 0,
-                        "is_wildcard": False,
-                        "start_line": start_line,
-                        "end_line": end_line,
-                        "raw_statement": raw_text,
-                        "file_path": file_path
-                    })
+                    imports.append(make_import_record(
+                        "standard", mod_name, mod_name, None, 0, False,
+                        start_line, end_line, raw_text, scope_name, scope_type
+                    ))
                 elif name_node.type == "aliased_import":
-                    # name field is dotted_name, alias field is identifier
                     orig_node = name_node.child_by_field_name("name")
                     alias_node = name_node.child_by_field_name("alias")
                     orig_name = _get_node_text(orig_node, code) if orig_node else ""
                     alias_name = _get_node_text(alias_node, code) if alias_node else ""
-                    imports.append({
-                        "import_type": "standard",
-                        "module": orig_name,
-                        "name": orig_name,
-                        "alias": alias_name,
-                        "level": 0,
-                        "is_wildcard": False,
-                        "start_line": start_line,
-                        "end_line": end_line,
-                        "raw_statement": raw_text,
-                        "file_path": file_path
-                    })
+                    imports.append(make_import_record(
+                        "standard", orig_name, orig_name, alias_name, 0, False,
+                        start_line, end_line, raw_text, scope_name, scope_type
+                    ))
 
         # 2. From import statement: from x import y
         elif node_type == "import_from_statement":
@@ -360,8 +379,6 @@ def extract_structured_imports(code: str, file_path: str = "") -> List[Dict[str,
 
             if mod_node:
                 if mod_node.type == "relative_import":
-                    # Calculate relative level by counting leading dots
-                    # e.g. import_prefix gives dots
                     rel_text = _get_node_text(mod_node, code)
                     dots = 0
                     for ch in rel_text:
@@ -370,7 +387,6 @@ def extract_structured_imports(code: str, file_path: str = "") -> List[Dict[str,
                         else:
                             break
                     level = dots
-                    # Remaining text is module path if any
                     module_name = rel_text[dots:]
                 else:
                     level = 0
@@ -379,60 +395,60 @@ def extract_structured_imports(code: str, file_path: str = "") -> List[Dict[str,
             # Check for wildcard import
             is_wildcard = any(child.type == "wildcard_import" for child in node.children)
             if is_wildcard:
-                imports.append({
-                    "import_type": "from",
-                    "module": module_name,
-                    "name": "*",
-                    "alias": None,
-                    "level": level,
-                    "is_wildcard": True,
-                    "start_line": start_line,
-                    "end_line": end_line,
-                    "raw_statement": raw_text,
-                    "file_path": file_path
-                })
+                imports.append(make_import_record(
+                    "from", module_name, "*", None, level, True,
+                    start_line, end_line, raw_text, scope_name, scope_type
+                ))
                 return
 
             name_nodes = node.children_by_field_name("name")
             for name_node in name_nodes:
                 if name_node.type == "dotted_name":
                     sym_name = _get_node_text(name_node, code)
-                    imports.append({
-                        "import_type": "from",
-                        "module": module_name,
-                        "name": sym_name,
-                        "alias": None,
-                        "level": level,
-                        "is_wildcard": False,
-                        "start_line": start_line,
-                        "end_line": end_line,
-                        "raw_statement": raw_text,
-                        "file_path": file_path
-                    })
+                    imports.append(make_import_record(
+                        "from", module_name, sym_name, None, level, False,
+                        start_line, end_line, raw_text, scope_name, scope_type
+                    ))
                 elif name_node.type == "aliased_import":
                     orig_node = name_node.child_by_field_name("name")
                     alias_node = name_node.child_by_field_name("alias")
                     orig_name = _get_node_text(orig_node, code) if orig_node else ""
                     alias_name = _get_node_text(alias_node, code) if alias_node else ""
-                    imports.append({
-                        "import_type": "from",
-                        "module": module_name,
-                        "name": orig_name,
-                        "alias": alias_name,
-                        "level": level,
-                        "is_wildcard": False,
-                        "start_line": start_line,
-                        "end_line": end_line,
-                        "raw_statement": raw_text,
-                        "file_path": file_path
-                    })
+                    imports.append(make_import_record(
+                        "from", module_name, orig_name, alias_name, level, False,
+                        start_line, end_line, raw_text, scope_name, scope_type
+                    ))
 
     def traverse(node):
-        if node.type in ("import_statement", "import_from_statement"):
+        pushed = False
+        if node.type == "class_definition":
+            name_node = node.child_by_field_name("name")
+            cls_name = _get_node_text(name_node, code) if name_node else "AnonymousClass"
+            scope_stack.append({"type": "class", "name": cls_name})
+            pushed = True
+        elif node.type in ("function_definition", "async_function_definition"):
+            name_node = node.child_by_field_name("name")
+            fn_name = _get_node_text(name_node, code) if name_node else "anonymous"
+            is_async = (
+                node.type == "async_function_definition" or
+                any(c.type == "async" for c in node.children)
+            )
+            is_method = bool(scope_stack and scope_stack[-1]["type"] == "class")
+            if is_method:
+                s_type = "async_method" if is_async else "method"
+            else:
+                s_type = "async_function" if is_async else "function"
+            scope_stack.append({"type": s_type, "name": fn_name})
+            pushed = True
+        elif node.type in ("import_statement", "import_from_statement"):
             process_import_node(node)
+
         for child in node.children:
             if child.is_named:
                 traverse(child)
+
+        if pushed:
+            scope_stack.pop()
 
     traverse(tree.root_node)
     return imports
@@ -547,6 +563,7 @@ def extract_calls(code: str, file_path: str = "") -> List[Dict[str, Any]]:
         # Note: Do not treat 'self' or 'cls' receiver as shadowing when calling methods on self/cls
         shadowed_by_param = False
         shadowed_by_local = False
+        shadowed_in_scope = None
 
         if callee_type == "identifier":
             target_ident = raw_callee
@@ -558,7 +575,8 @@ def extract_calls(code: str, file_path: str = "") -> List[Dict[str, Any]]:
             target_ident = receiver.split(".")[0] if receiver else None
 
         if target_ident:
-            for frame in reversed(scope_stack):
+            for idx in range(len(scope_stack) - 1, -1, -1):
+                frame = scope_stack[idx]
                 if target_ident in frame.get("globals", set()):
                     # Explicitly declared `global` -> resolves to module-global scope
                     break
@@ -570,6 +588,15 @@ def extract_calls(code: str, file_path: str = "") -> List[Dict[str, Any]]:
                     break
                 if target_ident in frame.get("locals", set()):
                     shadowed_by_local = True
+                    if frame["type"] == "lexical_expr":
+                        shadowed_in_scope = frame["name"]
+                    else:
+                        parts = [
+                            f["name"]
+                            for f in scope_stack[:idx + 1]
+                            if f["type"] in ("class", "function", "async_function", "method", "async_method")
+                        ]
+                        shadowed_in_scope = ".".join(parts) if parts else frame["name"]
                     break
 
         call_record = {
@@ -585,7 +612,8 @@ def extract_calls(code: str, file_path: str = "") -> List[Dict[str, Any]]:
             "is_method_call": is_method_call,
             "call_line": call_line,
             "shadowed_by_param": shadowed_by_param,
-            "shadowed_by_local": shadowed_by_local
+            "shadowed_by_local": shadowed_by_local,
+            "shadowed_in_scope": shadowed_in_scope,
         }
         calls.append(call_record)
 
