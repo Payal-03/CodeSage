@@ -22,9 +22,13 @@ CANDIDATE_POOL_ARCHITECTURAL = 25
 CANDIDATE_POOL_DEFAULT = 10
 MAX_CHUNKS_PER_FILE_ARCHITECTURAL = 2
 
+# Canonical project-root storage path (independent of process CWD)
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+CHROMA_DB_DIR = PROJECT_ROOT / "chroma_db"
+
 # Create a persistent ChromaDB database
 client = chromadb.PersistentClient(
-    path="chroma_db"
+    path=str(CHROMA_DB_DIR)
 )
 
 # Connect to default collection for fallback

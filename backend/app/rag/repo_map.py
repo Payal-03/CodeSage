@@ -13,7 +13,9 @@ import re
 from pathlib import Path
 from typing import Any, Optional, Union
 
-REPO_MAPS_DIR = Path("repo_maps")
+# Canonical project-root storage path (independent of process CWD)
+PROJECT_ROOT = Path(__file__).resolve().parents[3]
+REPO_MAPS_DIR = PROJECT_ROOT / "repo_maps"
 
 try:
     from app.rag.chunker import is_test_file
