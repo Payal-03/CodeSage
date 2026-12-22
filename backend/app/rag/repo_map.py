@@ -324,10 +324,157 @@ def generate_file_summary(file_info: dict) -> str:
     return "Source file"
 
 
-def build_repository_map(files: list[dict], repo_id: Optional[str] = None) -> dict:
+def _empty_relationships() -> dict:
+    """Return a clean, empty deterministic relationships structure."""
+    return {
+        "stats": {
+            "total_calls": 0,
+            "resolved": 0,
+            "ambiguous": 0,
+            "external": 0,
+            "unresolved": 0,
+        },
+        "module_dependencies": {},
+        "resolved_calls": [],
+        "file_connections": {},
+        "unresolved_summary": {
+            "ambiguous": 0,
+            "external": 0,
+            "unresolved": 0,
+        },
+    }
+
+
+def _norm_rel_path(path: Any) -> str:
+    """Normalize a path string to POSIX relative format."""
+    if not path:
+        return ""
+    return Path(str(path).replace("\\", "/")).as_posix().lstrip("./")
+
+
+def summarize_call_graph_relationships(
+    call_graph: Optional[dict],
+    repo_id: Optional[str] = None,
+) -> dict:
+    """
+    Distills a call graph produced by `build_call_graph()` into compact, deterministic
+    repository-level relationship metadata suitable for storage in `repo_map.json`
+    and future architectural RAG queries.
+
+    Only edges with `status == "resolved"` are included in `module_dependencies`,
+    `resolved_calls`, and `file_connections`. Ambiguous, external, and unresolved
+    calls are counted separately in `stats` and `unresolved_summary` and never
+    promoted to confirmed dependencies.
+
+    Handles missing, empty, malformed, or repository-mismatched graph data safely.
+    """
+    if not isinstance(call_graph, dict):
+        return _empty_relationships()
+
+    # Enforce strict repository isolation if both identifiers are present
+    graph_repo_id = call_graph.get("repo_id")
+    if repo_id is not None and graph_repo_id is not None and str(graph_repo_id) != str(repo_id):
+        return _empty_relationships()
+
+    raw_edges = call_graph.get("edges")
+    if not isinstance(raw_edges, list):
+        return _empty_relationships()
+
+    counts = {
+        "total_calls": 0,
+        "resolved": 0,
+        "ambiguous": 0,
+        "external": 0,
+        "unresolved": 0,
+    }
+
+    outgoing_by_file: dict[str, set[str]] = {}
+    incoming_by_file: dict[str, set[str]] = {}
+    seen_calls: set[tuple[str, str, str]] = set()
+    resolved_calls: list[dict] = []
+
+    for edge in raw_edges:
+        if not isinstance(edge, dict):
+            continue
+
+        status = edge.get("status")
+        if status not in ("resolved", "ambiguous", "external", "unresolved"):
+            continue
+
+        counts["total_calls"] += 1
+        counts[status] += 1
+
+        if status != "resolved":
+            continue
+
+        caller_file = _norm_rel_path(edge.get("caller_file"))
+        target_file = _norm_rel_path(edge.get("target_file"))
+        caller_id = edge.get("caller_id")
+        target_id = edge.get("target_id")
+
+        if not caller_file or not target_file or not caller_id or not target_id:
+            continue
+
+        # Only cross-module edges become file-level dependencies and connections
+        if caller_file == target_file:
+            continue
+
+        resolution_kind = str(edge.get("resolution_kind") or "resolved")
+        outgoing_by_file.setdefault(caller_file, set()).add(target_file)
+        incoming_by_file.setdefault(target_file, set()).add(caller_file)
+
+        call_key = (str(caller_id), str(target_id), resolution_kind)
+        if call_key not in seen_calls:
+            seen_calls.add(call_key)
+            resolved_calls.append({
+                "caller": str(caller_id),
+                "target": str(target_id),
+                "caller_file": caller_file,
+                "target_file": target_file,
+                "resolution_kind": resolution_kind,
+            })
+
+    module_dependencies = {
+        f: sorted(targets)
+        for f, targets in sorted(outgoing_by_file.items())
+    }
+
+    all_connected_files = sorted(set(outgoing_by_file.keys()) | set(incoming_by_file.keys()))
+    file_connections = {}
+    for f in all_connected_files:
+        out_files = sorted(outgoing_by_file.get(f, set()))
+        in_files = sorted(incoming_by_file.get(f, set()))
+        file_connections[f] = {
+            "outgoing_files": out_files,
+            "incoming_files": in_files,
+            "outgoing_count": len(out_files),
+            "incoming_count": len(in_files),
+        }
+
+    resolved_calls.sort(key=lambda c: (c["caller"], c["target"], c["resolution_kind"]))
+
+    return {
+        "stats": counts,
+        "module_dependencies": module_dependencies,
+        "resolved_calls": resolved_calls,
+        "file_connections": file_connections,
+        "unresolved_summary": {
+            "ambiguous": counts["ambiguous"],
+            "external": counts["external"],
+            "unresolved": counts["unresolved"],
+        },
+    }
+
+
+def build_repository_map(
+    files: list[dict],
+    repo_id: Optional[str] = None,
+    call_graph: Optional[dict] = None,
+) -> dict:
     """
     Constructs a complete structured repository map grouping arbitrary repositories
-    into root components, logical modules, and file summaries.
+    into root components, logical modules, file summaries, and compact deterministic
+    cross-module call relationships derived from `build_call_graph()`.
 
     Returns:
         dict: {
@@ -335,7 +482,8 @@ def build_repository_map(files: list[dict], repo_id: Optional[str] = None) -> di
             "total_files": int,
             "root_components": list[str],
             "modules": dict[str, list[dict]],
-            "files": list[dict]
+            "files": list[dict],
+            "relationships": dict
         }
     """
     if not files:
@@ -344,10 +492,12 @@ def build_repository_map(files: list[dict], repo_id: Optional[str] = None) -> di
             "total_files": 0,
             "root_components": [],
             "modules": {},
-            "files": []
+            "files": [],
+            "relationships": _empty_relationships(),
         }
 
     processed_files = []
+    deduped_inputs = []
     modules: dict[str, list[dict]] = {}
     root_components_set = set()
     seen_paths = set()
@@ -367,6 +517,7 @@ def build_repository_map(files: list[dict], repo_id: Optional[str] = None) -> di
         if norm_path in seen_paths:
             continue
         seen_paths.add(norm_path)
+        deduped_inputs.append(file_info)
 
         p = Path(norm_path)
         ext = (file_info.get("extension") or p.suffix).lower()
@@ -406,12 +557,24 @@ def build_repository_map(files: list[dict], repo_id: Optional[str] = None) -> di
     sorted_root_components = sorted(list(root_components_set))
     sorted_modules = {k: modules[k] for k in sorted(modules.keys())}
 
+    # Reuse `build_call_graph()` to produce compact confirmed relationship metadata
+    effective_graph = call_graph
+    if effective_graph is None:
+        try:
+            from app.rag.call_graph import build_call_graph
+            effective_graph = build_call_graph(deduped_inputs, repo_id=repo_id)
+        except Exception:
+            effective_graph = None
+
+    relationships = summarize_call_graph_relationships(effective_graph, repo_id=repo_id)
+
     return {
         "repo_id": repo_id,
         "total_files": len(processed_files),
         "root_components": sorted_root_components,
         "modules": sorted_modules,
-        "files": processed_files
+        "files": processed_files,
+        "relationships": relationships,
     }
 
 
