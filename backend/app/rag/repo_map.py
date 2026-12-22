@@ -680,6 +680,100 @@ def generate_compact_file_map_text(repo_map: dict, max_tokens: int = 250) -> str
     return "\n".join(lines)
 
 
+def generate_compact_relationships_text(repo_map: dict, max_tokens: int = 200) -> str:
+    """
+    Formats persisted 4.3C call-graph relationship metadata into a compact,
+    bounded text block for architectural RAG prompts.
+
+    Only confirmed `status == "resolved"` cross-module relationships are listed
+    as dependencies or caller->target edges. Ambiguous, external, and unresolved
+    counts are shown separately in the summary line.
+
+    Token counts use the same empirical word-based approximation as
+    `generate_compact_file_map_text` (~1.33 tokens per word).
+    """
+    if not isinstance(repo_map, dict):
+        return ""
+
+    rels = repo_map.get("relationships")
+    if not isinstance(rels, dict):
+        return ""
+
+    stats = rels.get("stats") if isinstance(rels.get("stats"), dict) else {}
+    resolved_calls = rels.get("resolved_calls") if isinstance(rels.get("resolved_calls"), list) else []
+    module_deps = rels.get("module_dependencies") if isinstance(rels.get("module_dependencies"), dict) else {}
+    file_conns = rels.get("file_connections") if isinstance(rels.get("file_connections"), dict) else {}
+
+    total_calls = stats.get("total_calls", 0)
+    if not isinstance(total_calls, int):
+        total_calls = 0
+
+    if total_calls == 0 and not resolved_calls and not module_deps and not file_conns:
+        return ""
+
+    # Token-to-word approximation (~1.33 tokens per word)
+    max_words = int(max_tokens / 1.33)
+    if max_words < 15:
+        return ""
+    target_words = max(1, max_words - 8)
+
+    header = "Confirmed Static Cross-Module Relationships (not runtime traces):"
+    stats_line = (
+        f"Stats: {total_calls} total | {stats.get('resolved', 0)} resolved | "
+        f"{stats.get('ambiguous', 0)} ambiguous | {stats.get('external', 0)} external | "
+        f"{stats.get('unresolved', 0)} unresolved"
+    )
+
+    lines = [header, stats_line]
+    used_words = len(header.split()) + len(stats_line.split())
+
+    # Collect deterministic candidate lines: dependencies, caller->target calls, file in/out counts
+    entries: list[str] = []
+
+    for src_file in sorted(module_deps.keys()):
+        targets = module_deps.get(src_file)
+        if not isinstance(targets, list) or not targets:
+            continue
+        clean_targets = [str(t) for t in targets if t]
+        if clean_targets:
+            entries.append(f"  dep: {src_file} -> {', '.join(clean_targets)}")
+
+    for call in resolved_calls:
+        if not isinstance(call, dict):
+            continue
+        caller = call.get("caller")
+        target = call.get("target")
+        if not caller or not target:
+            continue
+        kind = call.get("resolution_kind")
+        suffix = f" ({kind})" if kind else ""
+        entries.append(f"  call: {caller} -> {target}{suffix}")
+
+    for fpath in sorted(file_conns.keys()):
+        conn = file_conns.get(fpath)
+        if not isinstance(conn, dict):
+            continue
+        in_c = conn.get("incoming_count", 0)
+        out_c = conn.get("outgoing_count", 0)
+        if in_c or out_c:
+            entries.append(f"  conn: {fpath} (in: {in_c}, out: {out_c})")
+
+    included = 0
+    for entry in entries:
+        ew = len(entry.split())
+        if used_words + ew > target_words:
+            break
+        lines.append(entry)
+        used_words += ew
+        included += 1
+
+    omitted = len(entries) - included
+    if omitted > 0:
+        lines.append(f"  ... [{omitted} relationship(s) omitted due to token budget]")
+
+    return "\n".join(lines)
+
+
 # =====================================================================
 # Milestone 4.2B: Repository Map Storage and Persistence
 # =====================================================================
