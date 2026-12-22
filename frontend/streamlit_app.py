@@ -63,6 +63,8 @@ if "chat_history" not in st.session_state:
     st.session_state.chat_history = []
 if "scanned_repo" not in st.session_state:
     st.session_state.scanned_repo = None
+if "repo_id" not in st.session_state:
+    st.session_state.repo_id = None
 if "scan_stats" not in st.session_state:
     st.session_state.scan_stats = None
 
@@ -98,7 +100,8 @@ with st.sidebar:
 
                     if res.status_code == 200:
                         data = res.json()
-                        st.session_state.scanned_repo = repo_url
+                        st.session_state.scanned_repo = repo_url.strip()
+                        st.session_state.repo_id = data.get("repo_id")
                         st.session_state.scan_stats = data
                         st.success(f"Indexed {data.get('total_files', 0)} files ({data.get('total_chunks', 0)} chunks)!")
                     else:
@@ -172,6 +175,8 @@ with tab_qa:
             with st.spinner("Searching repository and formulating grounded answer..."):
                 try:
                     payload = {"question": user_query}
+                    if st.session_state.repo_id:
+                        payload["repo_id"] = st.session_state.repo_id
                     res = requests.post(f"{API_BASE_URL}/repository/ask", json=payload, timeout=120)
 
                     if res.status_code == 200:
@@ -229,6 +234,8 @@ with tab_bug:
                         "bug_description": bug_desc.strip(),
                         "error_trace": error_trace.strip() if error_trace else None
                     }
+                    if st.session_state.repo_id:
+                        payload["repo_id"] = st.session_state.repo_id
                     res = requests.post(f"{API_BASE_URL}/repository/investigate-bug", json=payload, timeout=180)
 
                     if res.status_code == 200:

@@ -97,7 +97,17 @@ def scan_github_repository(request: RepositoryRequest):
 def ask_repository_question(request: RepositoryQuestionRequest):
     try:
         from app.rag.qa import answer_codebase_question
-        qa_result = answer_codebase_question(request.question, repo_id=request.repo_id, return_sources=True)
+        from app.rag.vector_store import get_active_repo
+        effective_repo_id = (
+            request.repo_id.strip()
+            if request.repo_id and request.repo_id.strip()
+            else get_active_repo()
+        )
+        qa_result = answer_codebase_question(
+            request.question,
+            repo_id=effective_repo_id,
+            return_sources=True,
+        )
 
         return {
             "question": request.question,
@@ -122,10 +132,16 @@ class BugInvestigationRequest(BaseModel):
 def investigate_repository_bug(request: BugInvestigationRequest):
     try:
         from app.analyzers.bug_investigator import investigate_bug
+        from app.rag.vector_store import get_active_repo
+        effective_repo_id = (
+            request.repo_id.strip()
+            if request.repo_id and request.repo_id.strip()
+            else get_active_repo()
+        )
         report = investigate_bug(
             bug_description=request.bug_description,
             error_trace=request.error_trace,
-            repo_id=request.repo_id
+            repo_id=effective_repo_id
         )
         return report
     except Exception as e:
