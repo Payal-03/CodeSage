@@ -80,11 +80,67 @@ ANSWER:
 """
 
 
+MAX_CONTEXT_CHARS = 8000
+
+
+def _build_bounded_context(results: list, max_chars: int = MAX_CONTEXT_CHARS) -> str:
+    """
+    Formats retrieved chunks in ranked order within a character budget so prompts
+    stay comfortably inside Ollama's 4096-token context window.
+    Preserves whole chunks rather than cutting mid-function whenever possible.
+    """
+    context_parts = []
+    used_chars = 0
+
+    for result in results:
+        metadata = result["metadata"]
+        file_path = metadata.get("file_path", "")
+        start_line = metadata.get("start_line", 1)
+        end_line = metadata.get("end_line", 1)
+        symbol_name = metadata.get("name", "")
+        symbol_type = metadata.get("type", "")
+        content = result.get("content", "")
+
+        block = (
+            f"File: {file_path}\n"
+            f"Symbol: {symbol_name} ({symbol_type})\n"
+            f"Lines: {start_line}-{end_line}\n"
+            f"Code:\n{content}\n"
+            f"--------------------"
+        )
+
+        if used_chars + len(block) <= max_chars:
+            context_parts.append(block)
+            used_chars += len(block)
+        elif not context_parts:
+            # Ensure at least the top-ranked chunk is included using a line boundary
+            header = (
+                f"File: {file_path}\n"
+                f"Symbol: {symbol_name} ({symbol_type})\n"
+                f"Lines: {start_line}-{end_line}\n"
+                f"Code:\n"
+            )
+            footer = "\n# ... (truncated for context budget)\n--------------------"
+            avail = max(200, max_chars - len(header) - len(footer))
+            snippet = content[:avail]
+            last_nl = snippet.rfind("\n")
+            if last_nl > avail // 2:
+                snippet = snippet[:last_nl]
+            context_parts.append(header + snippet + footer)
+            used_chars = len(context_parts[0])
+        else:
+            # Skip oversized lower-ranked chunk to avoid cutting mid-function
+            continue
+
+    return "\n".join(context_parts)
+
+
 def answer_codebase_question(
     question: str,
     repo_id: Optional[str] = None,
     return_sources: bool = False,
-    storage_dir: Optional[Union[str, Path]] = None
+    storage_dir: Optional[Union[str, Path]] = None,
+    max_context_chars: int = MAX_CONTEXT_CHARS,
 ):
     """
     Retrieves relevant code chunks using Hybrid Search (Vector + BM25 via RRF),
@@ -109,36 +165,21 @@ def answer_codebase_question(
             return {"answer": no_ctx_msg, "sources": []}
         return no_ctx_msg
 
-    context_parts = []
     sources = []
 
     for result in results:
         metadata = result["metadata"]
-        file_path = metadata.get("file_path", "")
-        start_line = metadata.get("start_line", 1)
-        end_line = metadata.get("end_line", 1)
-        symbol_name = metadata.get("name", "")
-        symbol_type = metadata.get("type", "")
-
-        context_parts.append(
-            f"File: {file_path}\n"
-            f"Symbol: {symbol_name} ({symbol_type})\n"
-            f"Lines: {start_line}-{end_line}\n"
-            f"Code:\n{result['content']}\n"
-            f"--------------------"
-        )
-
         sources.append({
-            "file_path": file_path,
-            "name": symbol_name,
-            "type": symbol_type,
-            "start_line": start_line,
-            "end_line": end_line,
+            "file_path": metadata.get("file_path", ""),
+            "name": metadata.get("name", ""),
+            "type": metadata.get("type", ""),
+            "start_line": metadata.get("start_line", 1),
+            "end_line": metadata.get("end_line", 1),
             "rrf_score": round(result.get("rrf_score", 0.0), 5),
             "matched_by": result.get("matched_by", [])
         })
 
-    context = "\n".join(context_parts)
+    context = _build_bounded_context(results, max_chars=max_context_chars)
 
     # For architectural queries, load the saved repository map and static relationships
     repo_map_text = None

@@ -80,13 +80,13 @@ BUG DESCRIPTION:
 {bug_description}
 {error_section}
 INSTRUCTIONS:
-1. DIAGNOSIS: Identify the root cause of the bug based strictly on the provided code.
-2. AFFECTED FILES & LINES: Explicitly list the exact file paths and line numbers responsible.
-3. EVIDENCE: Quote the specific problematic code line(s) and explain why they cause the bug.
-4. SUGGESTED FIX: Provide a clean, corrected code replacement snippet. (Do not invent hypothetical libraries).
-5. VERIFICATION: Suggest a unit test or step to verify the fix.
+Be concise, factual, and actionable. Do not repeat full files or add filler commentary.
+1. DIAGNOSIS: State the root cause briefly, grounded strictly in the provided code.
+2. AFFECTED CODE: List exact file path(s), line number(s), and the problematic line(s).
+3. SUGGESTED FIX: Show only the minimal corrected snippet. Do not invent libraries.
+4. VERIFICATION: Give one short test or command to verify the fix.
 
-Format your response with clear Markdown headings (## Root Cause Diagnosis, ## Affected Code, ## Suggested Fix, ## Verification).
+Format using these exact Markdown headings: ## Root Cause Diagnosis, ## Affected Code, ## Suggested Fix, ## Verification.
 
 ANALYSIS:
 """
