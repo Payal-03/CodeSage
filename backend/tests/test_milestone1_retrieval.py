@@ -1,5 +1,11 @@
+import shutil
+import tempfile
 import unittest
-import time
+from pathlib import Path
+
+import chromadb
+
+from app.rag import vector_store
 from app.rag.vector_store import (
     store_code_chunks,
     search_code,
@@ -12,6 +18,25 @@ from app.rag.vector_store import (
 
 
 class TestMilestone1RetrievalAndStorage(unittest.TestCase):
+
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp_root = Path(tempfile.mkdtemp(prefix="codesage_m1_"))
+        cls.orig_client = vector_store.client
+        cls.orig_active_repo = vector_store._ACTIVE_REPO
+        cls.orig_bm25_cache = dict(vector_store._BM25_CACHE)
+
+        vector_store.client = chromadb.PersistentClient(path=str(cls.tmp_root / "chroma_db"))
+        vector_store._ACTIVE_REPO = None
+        vector_store._BM25_CACHE.clear()
+
+    @classmethod
+    def tearDownClass(cls):
+        vector_store.client = cls.orig_client
+        vector_store._ACTIVE_REPO = cls.orig_active_repo
+        vector_store._BM25_CACHE.clear()
+        vector_store._BM25_CACHE.update(cls.orig_bm25_cache)
+        shutil.rmtree(cls.tmp_root, ignore_errors=True)
 
     def setUp(self):
         self.repo_a = "https://github.com/test-org/repo-alpha"

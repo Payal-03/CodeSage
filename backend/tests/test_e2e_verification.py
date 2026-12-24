@@ -1,14 +1,47 @@
+import shutil
+import tempfile
 import unittest
 import py_compile
+from pathlib import Path
+from unittest.mock import patch
+
+import chromadb
 from fastapi.testclient import TestClient
+
 from app.main import app
+from app.rag import repo_map, vector_store
 
 
 class TestEndToEndWorkflows(unittest.TestCase):
 
     @classmethod
     def setUpClass(cls):
+        cls.tmp_root = Path(tempfile.mkdtemp(prefix="codesage_e2e_"))
+        cls.tmp_chroma = cls.tmp_root / "chroma_db"
+        cls.tmp_maps = cls.tmp_root / "repo_maps"
+        cls.tmp_maps.mkdir(parents=True, exist_ok=True)
+
+        cls.orig_client = vector_store.client
+        cls.orig_active_repo = vector_store._ACTIVE_REPO
+        cls.orig_bm25_cache = dict(vector_store._BM25_CACHE)
+
+        vector_store.client = chromadb.PersistentClient(path=str(cls.tmp_chroma))
+        vector_store._ACTIVE_REPO = None
+        vector_store._BM25_CACHE.clear()
+
+        cls.maps_patcher = patch.object(repo_map, "REPO_MAPS_DIR", cls.tmp_maps)
+        cls.maps_patcher.start()
+
         cls.client = TestClient(app)
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.maps_patcher.stop()
+        vector_store.client = cls.orig_client
+        vector_store._ACTIVE_REPO = cls.orig_active_repo
+        vector_store._BM25_CACHE.clear()
+        vector_store._BM25_CACHE.update(cls.orig_bm25_cache)
+        shutil.rmtree(cls.tmp_root, ignore_errors=True)
 
     def test_01_health_and_home(self):
         r_health = self.client.get("/health")

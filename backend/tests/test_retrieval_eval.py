@@ -42,6 +42,9 @@ EVAL_DATASET = [
 ]
 
 
+CODESAGE_REPO_ID = "https://github.com/Payal-03/CodeSage"
+
+
 class TestRetrievalEvaluation(unittest.TestCase):
 
     def test_evaluate_retrieval_quality(self):
@@ -59,7 +62,7 @@ class TestRetrievalEvaluation(unittest.TestCase):
             target_file = case["expected_file"]
             target_sym = case["expected_symbol"]
 
-            results = search_hybrid(query, n_results=5)
+            results = search_hybrid(query, repo_id=CODESAGE_REPO_ID, n_results=5)
             rank_found = None
 
             for rank, r in enumerate(results, start=1):
