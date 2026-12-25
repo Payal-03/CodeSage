@@ -1,0 +1,149 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@font-face {
+  font-family: 'Bebas Neue';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/bebas-neue-latin.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'DM Sans';
+  font-style: normal;
+  font-weight: 400;
+  font-display: swap;
+  src: url('/fonts/dm-sans-latin.woff2') format('woff2');
+}
+
+@font-face {
+  font-family: 'DM Sans';
+  font-style: normal;
+  font-weight: 700;
+  font-display: swap;
+  src: url('/fonts/dm-sans-latin.woff2') format('woff2');
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    min-height: 100%;
+    margin: 0;
+  }
+
+  body {
+    background: #f5f1e7 repeating-linear-gradient(
+      transparent 0 31px,
+      #d8d0c280 31px 32px
+    );
+    color: #24221f;
+    font-family: 'DM Sans', sans-serif;
+    -webkit-font-smoothing: antialiased;
+  }
+
+  a {
+    color: #24221f;
+  }
+
+  a:hover {
+    color: #716a5d;
+  }
+
+  code,
+  pre {
+    font-family: 'IBM Plex Mono', monospace;
+  }
+}
+
+/* Editorial utilities matching CodeSage_UI_-_Main.html */
+.note-tag {
+  font: 12px/1.2 'IBM Plex Mono', monospace;
+  background: #f0d66b;
+  color: #24221f;
+  padding: 4px 10px;
+  display: inline-block;
+  transform: rotate(-2deg);
+}
+
+.sticky-card {
+  padding: 20px;
+  box-shadow: 2px 3px 0 #d8d0c2;
+  transition: transform 0.16s ease, box-shadow 0.16s ease;
+}
+
+.sticky-card:hover {
+  transform: rotate(0deg) translateY(-2px) !important;
+  box-shadow: 3px 5px 0 #d8d0c2;
+}
+
+.paper-sheet {
+  background: #fffdf7;
+  border: 1px solid #d8d0c2;
+  padding: 28px;
+}
+
+.dashed-slot {
+  border: 1px dashed #716a5d;
+  padding: 16px;
+  font: 13px/1.4 'IBM Plex Mono', monospace;
+  color: #24221f;
+}
+
+.markdown-prose p {
+  margin: 0 0 0.75rem 0;
+  line-height: 1.6;
+}
+
+.markdown-prose p:last-child {
+  margin-bottom: 0;
+}
+
+.markdown-prose h1,
+.markdown-prose h2,
+.markdown-prose h3 {
+  font-family: 'Bebas Neue', sans-serif;
+  color: #24221f;
+  letter-spacing: 0.01em;
+  margin: 1rem 0 0.4rem 0;
+}
+
+.markdown-prose h2 {
+  font-size: 26px;
+}
+
+.markdown-prose h3 {
+  font-size: 20px;
+}
+
+.markdown-prose ul,
+.markdown-prose ol {
+  margin: 0.4rem 0 0.75rem 1.25rem;
+}
+
+.markdown-prose li {
+  margin-bottom: 0.25rem;
+}
+
+.markdown-prose :not(pre) > code {
+  background: #eae4d5;
+  color: #24221f;
+  padding: 1px 5px;
+  border-radius: 2px;
+  font-size: 0.88em;
+}
+
+/* React Flow editorial styling */
+.react-flow__controls {
+  border: 1px solid #d8d0c2 !important;
+  box-shadow: 2px 3px 0 #d8d0c2 !important;
+  border-radius: 0 !important;
+}
+
+.react-flow__controls-button {
+  background: #fffdf7 !important;
+  border-bottom: 1px solid #d8d0c2 !important;
+  color: #24221f !important;
+}
