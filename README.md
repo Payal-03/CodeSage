@@ -1,163 +1,191 @@
-# 🔮 CodeSage: AI-Powered Codebase Intelligence & Debugging Assistant
+# CodeSage: AI-Powered Codebase Intelligence & Debugging Assistant
 
-CodeSage is an end-to-end codebase intelligence and debugging assistant. It ingests public GitHub repositories or local source code, extracts high-fidelity Abstract Syntax Tree (AST) symbols, indexes them with hybrid semantic and lexical retrieval, and enables developers to ask questions and investigate bugs using a locally hosted LLM.
+CodeSage is a local-first codebase intelligence and debugging assistant. It ingests GitHub repositories, extracts Abstract Syntax Tree (AST) symbols and static call graphs with Tree-Sitter, indexes code with hybrid semantic and lexical retrieval, persists repository architecture maps, and answers questions or investigates bugs using a locally hosted Ollama LLM.
 
 ---
 
-## 🏛️ System Architecture
+## System Architecture
 
 ```mermaid
 flowchart TD
-    subgraph Ingestion ["1. Ingestion & AST Parsing"]
-        GH[GitHub / Local Repo] --> FL[File Loader\n(os.walk Directory Pruning)]
-        FL --> TS[Tree-Sitter Parser\n(Functions, Decorators, Classes, Methods, Imports, Variables)]
-        TS --> CK[Smart Chunker\n(Grouped Imports & Line Context)]
+    subgraph Ingestion ["1. Ingestion & Static Analysis"]
+        GH["GitHub Repository"] --> FL["File Loader (file_loader.py)"]
+        FL --> TS["Tree-Sitter AST Parser (code_parser.py)"]
+        FL --> CE["Call & Import Extractor (call_extractor.py)"]
+        TS --> CK["Symbol-Aware Chunker (chunker.py)"]
+        CE --> CG["Cross-Module Call Graph (call_graph.py)"]
+        TS & CG --> RM["Repository Map Builder (repo_map.py)"]
     end
 
-    subgraph Storage ["2. Hybrid Storage & Indexing"]
-        CK --> ST[Sentence Transformers\nall-MiniLM-L6-v2]
-        ST --> CDB[(ChromaDB\nVector Store)]
-        CK --> BM[BM25 Okapi\nIdentifier Tokenizer]
+    subgraph Storage ["2. Deterministic Local Storage"]
+        CK --> ST["Sentence Transformers (all-MiniLM-L6-v2)"]
+        ST --> CDB[("ChromaDB (chroma_db/)")]
+        CK --> BM["BM25 Okapi Index"]
+        RM --> RMJSON[("JSON Sidecars (repo_maps/)")]
     end
 
-    subgraph Retrieval ["3. Hybrid Retrieval & RRF"]
-        Query[Developer Query / Bug Report] --> VR[Dense Vector Search]
-        Query --> LR[Sparse Lexical Search]
+    subgraph Retrieval ["3. Intent-Aware Hybrid Retrieval & RRF"]
+        Query["Developer Query / Bug Report"] --> INT["Intent Classifier (intent.py)"]
+        INT --> VR["Dense Vector Search"]
+        INT --> LR["Sparse Lexical Search (BM25)"]
         CDB --> VR
         BM --> LR
-        VR & LR --> RRF[Reciprocal Rank Fusion\nScore = Sum 1 / (60 + Rank)]
+        VR & LR --> RRF["Reciprocal Rank Fusion"]
     end
 
-    subgraph Generation ["4. Grounded Reasoning"]
-        RRF --> CTX[Grounded Context Assembler]
-        CTX --> Prompt[Structured Prompt & Safeguards]
-        Prompt --> OLLAMA[Ollama: Qwen 2.5 3B]
-        OLLAMA --> UI[Streamlit UI / FastAPI REST Endpoints]
+    subgraph Generation ["4. Grounded Reasoning & UI"]
+        RRF --> CTX["Bounded Context Assembler (qa.py)"]
+        RMJSON --> CTX
+        CTX --> OLLAMA["Ollama (qwen2.5:3b, num_predict=512)"]
+        OLLAMA --> API["FastAPI REST API (:8000)"]
+        RMJSON --> API
+        API --> REACT["React + Vite Frontend (:5173)"]
+        API --> STUI["Streamlit Frontend (:8501)"]
     end
 ```
 
 ---
 
-## 🚀 Key Features
+## Key Features
 
-1. **Precision Tree-Sitter AST Code Parsing**:
-   - Parses Python files into rich structural symbols without regular expression fragility.
-   - Preserves **decorators** (`@app.get`, `@dataclass`, `@property`), **async functions**, **classes**, **methods** with qualified names (`ClassName.method_name`), **module-level variables** (including tuple/list unpacking), and **imports**.
-   - Graceful fallback for non-code files (e.g. Markdown, JSON) into logical line blocks.
+1. **Tree-Sitter AST Parsing & Static Call Graph Analysis**
+   - Extracts Python functions, async functions, classes, methods, decorators, imports (including relative and aliased), and module-level variables without fragile regexes.
+   - Tracks lexical scopes and resolves cross-module calls (`resolved`, `ambiguous`, `external`, `unresolved`) strictly from static source evidence.
+   - Persists deterministic per-repository file maps and confirmed relationship summaries as JSON sidecars in `<CodeSage root>/repo_maps/`.
 
-2. **Hybrid Search with Reciprocal Rank Fusion (RRF)**:
-   - Combines **Dense Vector Retrieval** (Sentence Transformers `all-MiniLM-L6-v2` in ChromaDB) and **Sparse Lexical Retrieval** (BM25 Okapi with snake_case and camelCase token splitting).
-   - Fuses ranked candidate lists via RRF formula:
-     $$\text{RRF\_Score}(d) = \sum_{m \in \{\text{dense}, \text{sparse}\}} \frac{1}{60 + \text{rank}_m(d)}$$
-   - Captures both conceptual similarity (e.g. *"Where is the database client configured?"*) and exact identifier keywords (e.g. *"scan_repository"*).
+2. **Intent-Aware Hybrid Retrieval with RRF**
+   - Combines **Dense Vector Search** (`all-MiniLM-L6-v2` in ChromaDB) and **BM25 Okapi** lexical search with code-aware identifier tokenization.
+   - Classifies queries (`ARCHITECTURAL`, `SINGLE_SYMBOL`, `DEBUGGING`) so architectural and code-flow questions also receive compact repository-map and static call-graph context while keeping retrieved code snippets as primary evidence.
 
-3. **Grounded Codebase Q&A**:
-   - Answers questions strictly using retrieved code chunks.
-   - Outputs file names, symbol names, and exact 1-indexed line numbers.
-   - Guards against hallucinations: returns explicit fallback when context is missing.
+3. **Bounded Local LLM Generation**
+   - Runs locally against **Ollama (`qwen2.5:3b`)** with **\$0 API cost** and configurable `OLLAMA_NUM_PREDICT` (default: `512` tokens) and `MAX_CONTEXT_CHARS` (`8000` chars) to prevent timeouts inside Ollama's `4,096`-token context window.
 
-4. **Interactive Bug Investigation & Root Cause Analysis**:
-   - Takes a bug description and optional stack trace.
-   - Locates candidate failure points in the repository.
-   - Produces a structured diagnosis: root cause, affected files & lines, code evidence, and read-only code fix suggestions.
-
-5. **Polished Streamlit Interface & FastAPI Backend**:
-   - Complete interactive web interface with chat history, source inspection drawers, index metrics, and bug investigation mode.
+4. **React Frontend with Interactive Architecture Explorer** (`frontend-react/`)
+   - Editorial scrapbook-inspired developer workspace built with React, Vite, Tailwind CSS, React Router, and React Flow (`@xyflow/react`).
+   - **Workspace**: Scan GitHub repositories, view real file/chunk counts, inspect indexed files, and switch between session repositories with strict `repo_id` isolation.
+   - **Chat**: Repo-scoped conversation history, Markdown rendering, syntax-highlighted code blocks with copy buttons, and expandable source citations (file path, line range, symbol, RRF score).
+   - **Architecture Explorer**: Powered by `GET /repository/architecture?repo_id=...` with:
+     - Directory-grouped **Module View** with connected/unconnected indicators and confirmed dependency edges.
+     - **Module-First Function Overview** (clean module cards that expand to show functions + caller/callee neighbor modules rather than overcrowding the canvas).
+     - **Focused Function View** (adaptive Caller → Focused Function → Callee layout).
+     - Function search with quick-focus dropdown, smooth zoom/pan controls, two-finger trackpad panning, pinch/Ctrl+scroll zoom, Fit to View, and browser Fullscreen API (`Esc` to exit).
+   - **Bug Investigation**: Separates retrieved code evidence (`affected_files` + `sources`) from the structured 4-section AI diagnosis (`Root Cause Diagnosis`, `Affected Code`, `Suggested Fix`, `Verification`).
+   - The legacy Streamlit frontend (`frontend/streamlit_app.py`) remains preserved and functional.
 
 ---
 
-## 🛠️ Technology Stack
+## API Endpoints
+
+| Method | Endpoint | Description |
+| :--- | :--- | :--- |
+| `GET` | `/health` | Backend health check |
+| `POST` | `/ask` | Direct LLM chat (non-RAG) |
+| `POST` | `/repository/scan` | Clones, parses, builds call graph, indexes chunks in ChromaDB, and persists `repo_map` JSON |
+| `GET` | `/repository/architecture?repo_id=<id>` | Read-only persisted architecture graph (`module_nodes`, `function_nodes`, `module_edges`, `call_edges`, `unresolved_summary`); requires explicit `repo_id` |
+| `POST` | `/repository/ask` | Intent-aware RAG Q&A with source citations |
+| `POST` | `/repository/investigate-bug` | Read-only bug investigation returning retrieved evidence and concise 4-section diagnosis |
+
+---
+
+## Configuration
+
+| Variable | Default | Purpose |
+| :--- | :--- | :--- |
+| `OLLAMA_URL` | `http://127.0.0.1:11434/api/generate` | Local Ollama generation endpoint |
+| `OLLAMA_MODEL` | `qwen2.5:3b` | Ollama model name |
+| `OLLAMA_NUM_PREDICT` | `512` | Max generated output tokens per request (invalid values fall back to `512`) |
+| `VITE_API_BASE_URL` | `/api` | React API base URL (proxied in Vite dev mode to `http://127.0.0.1:8000`) |
+
+---
+
+## Technology Stack
 
 | Component | Technology | Role |
 | :--- | :--- | :--- |
-| **Backend Framework** | FastAPI + Uvicorn | RESTful API endpoints for scanning, Q&A, and bug investigation |
-| **Language Model** | Ollama (`qwen2.5:3b`) | Local inference for code comprehension and fix generation |
-| **Embeddings** | Sentence Transformers (`all-MiniLM-L6-v2`) | 384-dimensional dense semantic vector representations |
-| **Vector Database** | ChromaDB | Persistent local vector store with cosine/L2 search |
-| **Lexical Search** | `rank-bm25` (BM25Okapi) | Exact keyword matching with code-aware tokenization |
-| **Parser** | Tree-Sitter (`tree-sitter-language-pack`) | Fast, concrete syntax tree generation for source code |
-| **Git Ingestion** | GitPython | Shallow cloning (`depth=1`) and local repository management |
-| **Frontend** | Streamlit | Responsive dashboard and conversational UI |
+| **Backend** | FastAPI + Uvicorn | REST API for ingestion, architecture, Q&A, and debugging |
+| **LLM** | Ollama (`qwen2.5:3b`) | Local inference |
+| **Embeddings** | Sentence Transformers (`all-MiniLM-L6-v2`) | Dense semantic vectors |
+| **Vector DB** | ChromaDB (`<root>/chroma_db/`) | Persistent repository-isolated vector storage |
+| **Lexical Search** | `rank-bm25` (BM25Okapi) | Exact identifier & keyword search |
+| **Parser / Analysis** | Tree-Sitter | AST parsing, call extraction, and cross-module call graph resolution |
+| **Frontend (React)** | React, Vite, Tailwind CSS, React Router, `@xyflow/react` | Primary web workspace and interactive architecture explorer |
+| **Frontend (Legacy)** | Streamlit | Preserved standalone interface |
 
 ---
 
-## 📦 Setup & Installation
+## Setup & Installation
 
-### 1. Prerequisites
-- **Python 3.10+** (Tested on Python 3.11)
-- **Ollama**: Download from [ollama.ai](https://ollama.ai/)
-- Pull the local Qwen model:
+### Prerequisites
+- **Python 3.10+**
+- **Node.js 18+** and **npm** (for the React frontend)
+- **Ollama** installed and running with `qwen2.5:3b`:
   ```bash
   ollama pull qwen2.5:3b
   ```
 
-### 2. Environment Setup
-```bash
-# Clone or navigate into CodeSage
-cd CodeSage
-
-# Activate virtual environment
-backend\venv\Scripts\activate   # Windows
-# or: source backend/venv/bin/activate  # macOS / Linux
-
-# Install dependencies (if setting up fresh)
+### Install Dependencies
+```powershell
+# Backend virtual environment
+backend\venv\Scripts\activate
 pip install -r backend/requirements.txt
+
+# React frontend
+npm --prefix frontend-react install
 ```
 
 ---
 
-## 🏃 Running the Application
+## Running CodeSage (PowerShell)
 
-### Option A: Start the FastAPI Backend
-```bash
-cd backend
-python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
-```
-API Documentation: [http://127.0.0.1:8000/docs](http://127.0.0.1:8000/docs)
-
-### Option B: Start the Streamlit Frontend
-In a separate terminal window:
-```bash
+### 1. Start the FastAPI Backend (`:8000`)
+```powershell
 $env:PYTHONPATH="backend"
-streamlit run frontend/streamlit_app.py
+backend\venv\Scripts\python.exe -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --reload
 ```
-Open your browser at [http://localhost:8501](http://localhost:8501).
+- Health check: `http://127.0.0.1:8000/health`
+- Interactive API docs: `http://127.0.0.1:8000/docs`
+
+### 2. Start the React Frontend (`:5173`)
+```powershell
+npm --prefix frontend-react run dev
+```
+- Open: `http://localhost:5173`
+
+### 3. (Optional) Start the Legacy Streamlit Frontend (`:8501`)
+```powershell
+$env:PYTHONPATH="backend"
+backend\venv\Scripts\streamlit.exe run frontend/streamlit_app.py --server.port 8501
+```
 
 ---
 
-## 🧪 Test Suite & Evaluation Benchmark
+## Testing & Verification
 
-CodeSage includes a test suite covering unit parsing, chunking, bug analysis, and retrieval quality metrics (Hit@k, MRR):
-
-```bash
-# Run all automated tests
+```powershell
+# Run full isolated backend test suite (149 tests)
 $env:PYTHONPATH="backend"
 backend\venv\Scripts\python.exe -m unittest discover -s backend/tests -p "test_*.py"
+
+# Build React frontend for production
+npm --prefix frontend-react run build
 ```
 
-### Retrieval Evaluation Benchmark Results
-Evaluated on a representative query suite against the CodeSage codebase:
-- **Hit@1 Accuracy**: `14.3%`
-- **Hit@3 Accuracy**: `85.7%`
-- **Hit@5 Accuracy**: `85.7%`
-- **Mean Reciprocal Rank (MRR)**: `0.452`
+- Automated tests isolate ChromaDB and `repo_maps/` into temporary directories so real repository collections are never overwritten.
+- The 7-query retrieval evaluation benchmark (`backend/tests/test_retrieval_eval.py`) runs against explicit `repo_id="https://github.com/Payal-03/CodeSage"` (latest suite result: **149/149 passed**, Hit@5: **100.0% (7/7)**, MRR: `0.381`).
 
 ---
 
-## 💡 Technical Interview Cheat Sheet (For Students)
+## Storage Paths
 
-When explaining CodeSage in technical interviews, highlight these engineering decisions:
+Both stores resolve deterministically relative to the repository root (independent of current working directory):
+- ChromaDB collections: `<CodeSage root>/chroma_db/`
+- Persisted repository maps & call-graph summaries: `<CodeSage root>/repo_maps/`
 
-1. **Why AST Parsing over Naive Chunking (e.g. 500-character split)?**
-   - Naive text slicing breaks functions in half, separates decorators from endpoints, and cuts off variable assignments.
-   - Tree-Sitter parses concrete syntax trees, allowing chunks to be aligned with logical language boundaries (whole functions, methods with class context, grouped imports).
+---
 
-2. **Why Hybrid Search (BM25 + Dense Vectors) with RRF?**
-   - Dense embeddings capture semantic similarity (e.g. *"retrieve files"* $\leftrightarrow$ *"file_loader"*) but often fail on arbitrary code identifiers (e.g. searching for a specific variable name like `OLLAMA_URL`).
-   - BM25 excels at keyword precision but misses semantic phrasing.
-   - Reciprocal Rank Fusion combines the ranks without requiring complex score normalization.
+## Design Decisions & Grounding
 
-3. **How Hallucinations Are Mitigated:**
-   - Strict grounding instructions prompt the LLM to answer *only* from the code context provided in the prompt.
-   - If the hybrid search finds no confident context, the system states that information is unavailable instead of fabricating fictitious files or functions.
-
+- **AST-aligned chunking over fixed character splits**: Preserves whole functions, class methods, decorators, and imports for accurate retrieval and line citations.
+- **Hybrid BM25 + Dense Vector RRF**: Captures both conceptual phrasing and exact code identifiers without manual score-weight tuning.
+- **Static call-graph honesty**: Only statically resolved cross-module calls are shown as confirmed edges; ambiguous, external, and unresolved calls are tracked separately as counts and never presented as guaranteed runtime traces.
+- **Strict grounding**: Q&A and Bug Investigation prompts instruct the LLM to cite exact retrieved files/lines and refuse to fabricate missing code.
